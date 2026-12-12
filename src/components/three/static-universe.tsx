@@ -1,31 +1,33 @@
-import { layoutNodes, nodePosition, ORBITS } from "@/lib/universe";
+import {
+  isoProject,
+  layerTargetY,
+  slotOf,
+  SLAB,
+  type StackLayerInput,
+} from "@/lib/stack-layers";
+
+const S = 44; // scene units to SVG units
+const pt = (x: number, y: number, z: number) => isoProject(x, y, z, S);
+const poly = (pts: { x: number; y: number }[]) => pts.map((p) => `${p.x},${p.y}`).join(" ");
 
 /**
- * The still composition of the Developer Universe: orbits, a glowing core, nodes and labels, drawn as SVG with the
- * theme's CSS variables. It is the first paint, the loading state, and the permanent version for reduced motion,
- * low-power devices and no-WebGL. Purely decorative (aria-hidden) and server-renderable.
+ * The still composition of the Stack Layers scene: glass layers with their skills, drawn as SVG with the theme's CSS
+ * variables. It is the first paint, the loading state, and the permanent version for reduced motion, low-power
+ * devices and no-WebGL. Purely decorative (aria-hidden) and server-renderable. Coordinates are rounded so server
+ * and browser markup always match (no hydration error).
  */
 export function StaticUniverse({
-  labels,
+  layers,
   className,
 }: {
-  labels: string[];
+  layers: StackLayerInput[];
   className?: string;
 }) {
-  const nodes = layoutNodes(Math.min(labels.length || 8, 10));
-  const S = 46; // scene units to SVG units
-  const pts = nodes.map((n) => {
-    const p = nodePosition(n, 0);
-    // Rounded: Math.sin/cos can differ in the last digit between the server's and the browser's JS engine, and an
-    // un-rounded value then fails React's hydration check ("attributes didn't match").
-    const r2 = (v: number) => Math.round(v * 100) / 100;
-    return {
-      x: r2(200 + p.x * S),
-      y: r2(200 - p.y * S * 0.9 + p.z * S * 0.22),
-      z: Math.round(p.z * 1000) / 1000,
-      n,
-    };
-  });
+  const n = layers.length;
+  const hw = SLAB.w / 2;
+  const hd = SLAB.d / 2;
+  // bottom layer first, so upper layers paint over lower ones
+  const order = layers.map((_, i) => i).reverse();
   return (
     <svg
       viewBox="0 0 400 400"
@@ -35,64 +37,86 @@ export function StaticUniverse({
       role="presentation"
     >
       <defs>
-        <radialGradient id="uv-core" cx="50%" cy="50%" r="50%">
-          <stop offset="0%" stopColor="var(--accent)" stopOpacity="0.95" />
-          <stop offset="55%" stopColor="var(--accent-2)" stopOpacity="0.35" />
+        <radialGradient id="uv-glow" cx="50%" cy="50%" r="50%">
+          <stop offset="0%" stopColor="var(--accent)" stopOpacity="0.35" />
           <stop offset="100%" stopColor="var(--accent-2)" stopOpacity="0" />
         </radialGradient>
       </defs>
-      <circle cx="200" cy="200" r="70" fill="url(#uv-core)" />
-      <circle cx="200" cy="200" r="22" fill="var(--accent)" fillOpacity="0.85" />
-      {ORBITS.map((o, i) => (
-        <ellipse
-          key={i}
-          cx="200"
-          cy="200"
-          rx={Math.round(o.radius * S * 100) / 100}
-          ry={Math.round(o.radius * S * (0.42 + Math.abs(o.tiltX) * 0.25) * 100) / 100}
-          transform={`rotate(${(o.tiltZ * 40).toFixed(1)} 200 200)`}
-          fill="none"
-          stroke="var(--accent-2)"
-          strokeOpacity={0.28}
-          strokeDasharray={i === 1 ? "3 6" : undefined}
-        />
-      ))}
-      {pts.map(({ x, y, n }) => (
-        <line
-          key={`l${n.index}`}
-          x1="200"
-          y1="200"
-          x2={x}
-          y2={y}
-          stroke="var(--accent)"
-          strokeOpacity="0.16"
-        />
-      ))}
-      {pts.map(({ x, y, z, n }) => (
-        <g key={n.index} opacity={Math.round((0.6 + (z + 4) * 0.05) * 1000) / 1000}>
-          <circle cx={x} cy={y} r="5" fill="var(--accent-2)" />
-          <circle
-            cx={x}
-            cy={y}
-            r="9"
-            fill="none"
-            stroke="var(--accent-2)"
-            strokeOpacity="0.4"
-          />
-          {labels[n.index] && (
+      <ellipse cx="200" cy="318" rx="150" ry="46" fill="url(#uv-glow)" />
+      {order.map((i) => {
+        const l = layers[i];
+        const y = layerTargetY(i, n);
+        const top = [pt(-hw, y, -hd), pt(hw, y, -hd), pt(hw, y, hd), pt(-hw, y, hd)];
+        const low = [pt(-hw, y - SLAB.h, hd), pt(hw, y - SLAB.h, hd), pt(hw, y - SLAB.h, -hd)];
+        const edge = poly(top);
+        return (
+          <g key={`${i}-${l.title}`}>
+            <polygon
+              points={poly([top[3], top[2], low[1], low[0]])}
+              fill="var(--accent-2)"
+              fillOpacity="0.1"
+              stroke="var(--accent-2)"
+              strokeOpacity="0.4"
+            />
+            <polygon
+              points={poly([top[2], top[1], low[2], low[1]])}
+              fill="var(--accent-2)"
+              fillOpacity="0.16"
+              stroke="var(--accent-2)"
+              strokeOpacity="0.4"
+            />
+            <polygon
+              points={edge}
+              fill="var(--accent-2)"
+              fillOpacity="0.12"
+              stroke="var(--accent)"
+              strokeOpacity="0.6"
+            />
+            {l.skills.map((s, k) => {
+              const p = slotOf(k, l.skills.length);
+              const c = [
+                pt(p.x - 0.3, y, p.z - 0.3),
+                pt(p.x + 0.3, y, p.z - 0.3),
+                pt(p.x + 0.3, y, p.z + 0.3),
+                pt(p.x - 0.3, y, p.z + 0.3),
+              ];
+              const lab = pt(p.x, y + 0.45, p.z);
+              return (
+                <g key={s}>
+                  <polygon
+                    points={poly(c)}
+                    fill="var(--accent)"
+                    fillOpacity="0.3"
+                    stroke="var(--accent)"
+                    strokeOpacity="0.8"
+                  />
+                  <text
+                    x={lab.x}
+                    y={lab.y}
+                    textAnchor="middle"
+                    fontSize="10"
+                    fontFamily="var(--font-mono, monospace)"
+                    fill="var(--fg)"
+                    fillOpacity="0.85"
+                  >
+                    {s}
+                  </text>
+                </g>
+              );
+            })}
             <text
-              x={x}
-              y={Math.round((y - 14) * 100) / 100}
-              textAnchor="middle"
-              fontSize="11"
+              x={pt(-hw, y, hd).x - 6}
+              y={pt(-hw, y, hd).y + 4}
+              textAnchor="end"
+              fontSize="10"
               fontFamily="var(--font-mono, monospace)"
-              fill="var(--muted)"
+              fill="var(--accent)"
             >
-              {labels[n.index]}
+              {l.title}
             </text>
-          )}
-        </g>
-      ))}
+          </g>
+        );
+      })}
     </svg>
   );
 }

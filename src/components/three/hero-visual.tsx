@@ -10,6 +10,7 @@ import {
 } from "react";
 import { cn } from "@/lib/utils/cn";
 import { chooseQuality, type Quality } from "@/lib/universe";
+import type { StackLayerInput } from "@/lib/stack-layers";
 import { StaticUniverse } from "./static-universe";
 
 const Universe = dynamic(() => import("./developer-universe"), { ssr: false });
@@ -63,10 +64,10 @@ function detect(): Quality {
  * Any failure leaves the SVG in place.
  */
 export function HeroVisual({
-  labels,
+  layers,
   className,
 }: {
-  labels: string[];
+  layers: StackLayerInput[];
   className?: string;
 }) {
   const mounted = useSyncExternalStore(
@@ -96,6 +97,7 @@ export function HeroVisual({
   }, [mounted]);
 
   const show3d = quality !== "static" && !failed;
+  if (layers.length === 0) return null;
   return (
     <div
       className={cn("relative mx-auto aspect-square w-full max-w-[34rem]", className)}
@@ -103,7 +105,7 @@ export function HeroVisual({
       data-universe={show3d ? (ready ? "3d" : "loading") : "static"}
     >
       <StaticUniverse
-        labels={labels}
+        layers={layers}
         className={cn(
           "absolute inset-0 h-full w-full transition-opacity duration-700",
           ready && show3d ? "opacity-0" : "opacity-100",
@@ -119,7 +121,7 @@ export function HeroVisual({
           <Boundary onError={() => setFailed(true)}>
             <Universe
               quality={quality}
-              labels={labels}
+              layers={layers}
               onReady={() => setReady(true)}
               onFail={() => setFailed(true)}
             />

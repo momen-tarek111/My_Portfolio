@@ -5,17 +5,17 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { StaticUniverse } from "../src/components/three/static-universe";
 import {
   QUALITY,
-  cameraFor,
   chooseQuality,
-  connections,
-  layoutNodes,
-  magnetPull,
-  neighboursOf,
-  nodePosition,
-  pickLabels,
   scrollProgress,
   type QualityEnv,
 } from "../src/lib/universe";
+import {
+  isoProject,
+  layerTargetY,
+  pickLayers,
+  slotOf,
+  stackPose,
+} from "../src/lib/stack-layers";
 
 let passed = 0;
 const t = (name: string, fn: () => void) => {
@@ -49,35 +49,54 @@ t("quality: unknown hardware hints are not held against the visitor", () =>
   assert.equal(chooseQuality({ ...base, cores: undefined, memoryGb: undefined }), "full"),
 );
 t("lite is lighter than full", () => {
-  assert.ok(QUALITY.lite.particles < QUALITY.full.particles);
-  assert.ok(QUALITY.lite.maxNodes < QUALITY.full.maxNodes);
+  assert.ok(QUALITY.lite.dust < QUALITY.full.dust);
+  assert.ok(QUALITY.lite.perLayer < QUALITY.full.perLayer);
   assert.equal(QUALITY.lite.hover, false);
 });
 
-t("labels: real skills only, preferred first, deduped, capped", () => {
-  const out = pickLabels(["Go", "TypeScript", "React", "React", " Rust ", "Next.js"], 4);
-  assert.deepEqual(out, ["React", "Next.js", "TypeScript", "Go"]);
-  assert.ok(!pickLabels(["Go"], 5).includes("React"), "never invents labels");
-  assert.deepEqual(pickLabels([], 5), []);
+t("layers: real skills only, admin order, Other last, capped at 4 layers and per layer", () => {
+  const out = pickLayers(
+    [
+      { category: "Other", skills: ["OOP"] },
+      { category: "Languages", skills: ["Go", "TypeScript", "C#", "Rust", "Zig"] },
+      { category: "Empty", skills: [] },
+      { category: "Databases", skills: ["MongoDB", "MongoDB"] },
+      { category: "Tools", skills: ["Git"] },
+      { category: "Frameworks", skills: ["React"] },
+    ],
+    3,
+  );
+  assert.deepEqual(out.map((l) => l.title), ["Languages", "Databases", "Tools", "Frameworks"]);
+  assert.deepEqual(out[0].skills, ["TypeScript", "Go", "C#"], "preferred first, capped");
+  assert.deepEqual(out[1].skills, ["MongoDB"], "deduplicated");
+  assert.ok(!out.some((l) => l.skills.includes("Angular")), "never invents skills");
+  assert.deepEqual(pickLayers([], 4), []);
 });
-
-t("layout: count, orbits, unique phases per orbit", () => {
-  const l = layoutNodes(12);
-  assert.equal(l.length, 12);
-  assert.deepEqual(new Set(l.map((n) => n.orbit)), new Set([0, 1, 2]));
-  for (const o of [0, 1, 2]) {
-    const ph = l.filter((n) => n.orbit === o).map((n) => n.phase.toFixed(4));
-    assert.equal(new Set(ph).size, ph.length);
+t("slots: inside the slab and distinct", () => {
+  for (const count of [1, 2, 3, 4]) {
+    const pts = Array.from({ length: count }, (_, i) => slotOf(i, count));
+    assert.equal(new Set(pts.map((p) => `${p.x},${p.z}`)).size, count);
+    for (const p of pts) assert.ok(Math.abs(p.x) < 2.3 && Math.abs(p.z) < 1.6);
   }
-  assert.equal(layoutNodes(0).length, 0);
 });
-t("nodes move over time and spread on scroll", () => {
-  const n = layoutNodes(6)[1];
-  const a = nodePosition(n, 0);
-  const b = nodePosition(n, 3);
-  assert.notDeepEqual(a, b);
-  const len = (p: { x: number; y: number; z: number }) => Math.hypot(p.x, p.y, p.z);
-  assert.ok(len(nodePosition(n, 0, 1)) > len(a));
+t("layers: first on top, evenly spaced, open a gap around the hovered one, drift apart on scroll", () => {
+  assert.ok(layerTargetY(0, 4) > layerTargetY(1, 4));
+  assert.ok(layerTargetY(0, 4) - layerTargetY(1, 4) > 1);
+  assert.equal(layerTargetY(0, 3) + layerTargetY(2, 3), 0, "centred");
+  assert.ok(layerTargetY(0, 4, 0, 2) > layerTargetY(0, 4, 0, null), "layers above rise");
+  assert.ok(layerTargetY(3, 4, 0, 2) < layerTargetY(3, 4, 0, null), "layers below sink");
+  assert.ok(layerTargetY(0, 4, 1) > layerTargetY(0, 4, 0));
+});
+t("pose: gentle, bounded motion; scroll pulls the camera back", () => {
+  const p = stackPose(5, -5, 0, 3);
+  assert.ok(Math.abs(p.rotY - 0.6) <= 0.3 + 0.1 + 1e-9 && Math.abs(p.rotX) <= 0.08 + 1e-9);
+  assert.ok(stackPose(0, 0, 1, 0).camZ > stackPose(0, 0, 0, 0).camZ);
+});
+t("iso projection is rounded and puts higher points higher on screen", () => {
+  const a = isoProject(0, 1, 0, 44);
+  const b = isoProject(0, 0, 0, 44);
+  assert.ok(a.y < b.y);
+  assert.ok(String(a.x).split(".")[1]?.length ?? 0 <= 2);
 });
 t("scroll progress is clamped and safe", () => {
   assert.equal(scrollProgress(-50, 800), 0);
@@ -86,30 +105,14 @@ t("scroll progress is clamped and safe", () => {
   assert.equal(scrollProgress(10, 0), 0);
   assert.equal(scrollProgress(NaN, 800), 0);
 });
-t("camera: parallax is bounded; scroll pulls back", () => {
-  const c = cameraFor(5, -5, 0);
-  assert.ok(Math.abs(c.x) <= 0.9 && Math.abs(c.y) <= 0.55 + 1e-9);
-  assert.ok(cameraFor(0, 0, 1).z > cameraFor(0, 0, 0).z);
-});
-t("magnet: pulls toward pointer, capped, zero outside radius", () => {
-  const p = magnetPull({ x: 1, y: 0, z: 0 }, { x: 2, y: 0 });
-  assert.ok(p.x > 0 && Math.abs(p.y) < 1e-9 && p.x <= 0.6);
-  assert.deepEqual(magnetPull({ x: 0, y: 0, z: 0 }, { x: 9, y: 9 }), { x: 0, y: 0 });
-  assert.deepEqual(magnetPull({ x: 1, y: 1, z: 0 }, { x: 1, y: 1 }), { x: 0, y: 0 });
-});
-t("connections: every node joins the core; neighbours respond to hover", () => {
-  const l = layoutNodes(9);
-  const e = connections(l);
-  for (const n of l) assert.ok(e.some(([a, b]) => a === -1 && b === n.index));
-  const nb = neighboursOf(0, e);
-  assert.ok(nb.size >= 1 && !nb.has(0) && !nb.has(-1));
-});
 
 t("static composition: SVG, decorative, shows real labels only", () => {
-  const html = renderToStaticMarkup(<StaticUniverse labels={["React", "Next.js"]} />);
+  const html = renderToStaticMarkup(
+    <StaticUniverse layers={[{ title: "Frameworks", skills: ["React", "Next.js"] }]} />,
+  );
   assert.match(html, /<svg/);
   assert.match(html, /aria-hidden="true"/);
-  assert.ok(html.includes(">React<") && html.includes(">Next.js<"));
+  assert.ok(html.includes(">React<") && html.includes(">Next.js<") && html.includes(">Frameworks<"));
   assert.ok(!html.includes("Angular"));
   assert.ok(!/<animate|@keyframes/.test(html), "the still version has no animation");
 });
@@ -118,12 +121,20 @@ t(
   "static composition: coordinates are rounded, so server and browser markup always match (no hydration error)",
   () => {
     const html = renderToStaticMarkup(
-      <StaticUniverse labels={["A", "B", "C", "D", "E", "F", "G", "H"]} />,
+      <StaticUniverse
+        layers={[
+          { title: "L1", skills: ["A", "B", "C", "D"] },
+          { title: "L2", skills: ["E", "F", "G"] },
+          { title: "L3", skills: ["H"] },
+        ]}
+      />,
     );
     const nums = [
-      ...html.matchAll(/(?:x|y|cx|cy|x1|y1|x2|y2|rx|ry|opacity)="(-?\d+\.\d+)"/g),
+      ...html.matchAll(/(?:x|y|cx|cy|rx|ry|opacity)="(-?\d+\.\d+)"/g),
     ].map((m) => m[1]);
-    assert.ok(nums.length > 20);
+    for (const n of [...html.matchAll(/points="([^"]+)"/g)].flatMap((m) => m[1].split(/[ ,]/)))
+      assert.ok((n.split(".")[1] ?? "").length <= 2, `${n} has too many decimals`);
+    assert.ok(nums.length > 5);
     for (const n of nums)
       assert.ok(n.split(".")[1].length <= 3, `${n} has too many decimals`);
   },

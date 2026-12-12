@@ -328,7 +328,7 @@ export const homeFieldSections: Record<HomeSectionKey, SectionSpec[]> = {
       title: "Display",
       fields: [
         f("showTerminal", "Show the terminal card next to the hero text", "checkbox"),
-        f("showUniverse", "Show the 3D Developer Universe next to the hero text (replaces the terminal card)", "checkbox"),
+        f("showUniverse", "Show the 3D tech stack (glass layers with your skills) next to the hero text (replaces the terminal card)", "checkbox"),
       ],
     },
   ],
