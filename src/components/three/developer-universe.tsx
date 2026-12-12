@@ -9,24 +9,25 @@
 
 import { Canvas, useFrame, useThree } from "@react-three/fiber";
 import { PerformanceMonitor } from "@react-three/drei";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import * as THREE from "three";
-import { QUALITY, scrollProgress, type Quality } from "@/lib/universe";
+import { QUALITY, easeOutCubic, scrollProgress, type Quality } from "@/lib/universe";
 import {
-  BASE_YAW,
-  layerTargetY,
-  SLAB,
-  slotOf,
-  stackPose,
-  type StackLayerInput,
-} from "@/lib/stack-layers";
+  AXIS_TILT,
+  GLOBE_RADIUS,
+  SPIN_SPEED,
+  fibonacciSphere,
+  groupCss,
+  type GlobeSkill,
+} from "@/lib/skill-globe";
 
-type Palette = { accent: THREE.Color; accent2: THREE.Color; fg: THREE.Color };
-type LabelDef = { kind: "title" | "skill"; layer: number; slot: number; text: string };
+type Palette = { accent: THREE.Color; accent2: THREE.Color; fg: THREE.Color; groups: THREE.Color[] };
 type Shared = {
   pointer: { x: number; y: number }; // -1..1 over the page
+  drag: number; // yaw added by dragging with a finger or mouse
+  dragVel: number; // radians/second left over from a flick
   scroll: number; // 0..1
-  labelEls: (HTMLSpanElement | null)[]; // DOM labels, positioned from the frame loop
+  labelEls: (HTMLElement | null)[]; // DOM labels, positioned from the frame loop
 };
 
 function readPalette(): Palette {
@@ -38,149 +39,123 @@ function readPalette(): Palette {
       return new THREE.Color(fallback);
     }
   };
+  const accent = get("--accent", "#00e5a0");
+  const accent2 = get("--accent-2", "#7dd3fc");
+  const fg = get("--fg", "#e6e6e6");
   return {
-    accent: get("--accent", "#00e5a0"),
-    accent2: get("--accent-2", "#7dd3fc"),
-    fg: get("--fg", "#e6e6e6"),
+    accent,
+    accent2,
+    fg,
+    groups: [accent, accent2, accent.clone().lerp(accent2, 0.5), fg],
   };
 }
 
-/** Rounded-rectangle slab, centred on the origin, thin in Y. */
-function makeSlab() {
-  const w = SLAB.w;
-  const d = SLAB.d;
-  const r = 0.35;
-  const s = new THREE.Shape();
-  s.moveTo(-w / 2 + r, -d / 2);
-  s.lineTo(w / 2 - r, -d / 2);
-  s.quadraticCurveTo(w / 2, -d / 2, w / 2, -d / 2 + r);
-  s.lineTo(w / 2, d / 2 - r);
-  s.quadraticCurveTo(w / 2, d / 2, w / 2 - r, d / 2);
-  s.lineTo(-w / 2 + r, d / 2);
-  s.quadraticCurveTo(-w / 2, d / 2, -w / 2, d / 2 - r);
-  s.lineTo(-w / 2, -d / 2 + r);
-  s.quadraticCurveTo(-w / 2, -d / 2, -w / 2 + r, -d / 2);
-  const g = new THREE.ExtrudeGeometry(s, { depth: SLAB.h, bevelEnabled: false, curveSegments: 8 });
-  g.rotateX(-Math.PI / 2); // extrusion now points up
-  g.translate(0, -SLAB.h / 2, 0);
-  return g;
-}
-
-function makeGrid() {
-  const pts: number[] = [];
-  const hw = SLAB.w / 2 - 0.35;
-  const hd = SLAB.d / 2 - 0.35;
-  for (let i = 0; i <= 6; i++) {
-    const x = -hw + (i / 6) * hw * 2;
-    pts.push(x, 0, -hd, x, 0, hd);
-  }
-  for (let i = 0; i <= 4; i++) {
-    const z = -hd + (i / 4) * hd * 2;
-    pts.push(-hw, 0, z, hw, 0, z);
-  }
-  const g = new THREE.BufferGeometry();
-  g.setAttribute("position", new THREE.BufferAttribute(new Float32Array(pts), 3));
-  return g;
-}
-
-const GLOW_VERT = /* glsl */ `
-  varying vec2 vUv;
-  void main(){ vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }
-`;
-const GLOW_FRAG = /* glsl */ `
-  uniform vec3 uColor; uniform float uOpacity; varying vec2 vUv;
+const FRESNEL_VERT = /* glsl */ `
+  varying vec3 vNormal; varying vec3 vView;
   void main(){
-    float d = length(vUv - 0.5) * 2.0;
-    float a = smoothstep(1.0, 0.0, d); a *= a;
-    gl_FragColor = vec4(uColor, a * uOpacity);
+    vec4 mv = modelViewMatrix * vec4(position, 1.0);
+    vNormal = normalize(normalMatrix * normal);
+    vView = normalize(-mv.xyz);
+    gl_Position = projectionMatrix * mv;
+  }
+`;
+const FRESNEL_FRAG = /* glsl */ `
+  uniform vec3 uColor; uniform float uPower; uniform float uOpacity; uniform float uTime;
+  varying vec3 vNormal; varying vec3 vView;
+  void main(){
+    float f = pow(1.0 - max(dot(normalize(vNormal), normalize(vView)), 0.0), uPower);
+    float scan = 0.85 + 0.15 * sin(gl_FragCoord.y * 0.35 - uTime * 2.0);
+    gl_FragColor = vec4(uColor, f * uOpacity * scan);
   }
 `;
 
-function Stack({
+function Globe({
   quality,
-  layers,
-  defs,
+  skills,
   shared,
+  hovered,
   onVisible,
-  onHover,
 }: {
   quality: Exclude<Quality, "static">;
-  layers: StackLayerInput[];
-  defs: LabelDef[];
+  skills: GlobeSkill[];
   shared: Shared;
+  hovered: number | null;
   onVisible: () => void;
-  onHover: (hovered: number | null) => void;
 }) {
   const cfg = QUALITY[quality];
-  const n = layers.length;
+  const n = skills.length;
   const [palette, setPalette] = useState<Palette>(readPalette);
-  const [hovered, setHovered] = useState<number | null>(null);
   const hoverRef = useRef<number | null>(null);
   hoverRef.current = hovered;
-  useEffect(() => onHover(hovered), [hovered, onHover]);
 
   const camera = useThree((s) => s.camera);
-  const stack = useRef<THREE.Group>(null);
-  const layerRefs = useRef<(THREE.Group | null)[]>([]);
-  const chipRefs = useRef<(THREE.Mesh | null)[][]>([]);
-  const cur = useRef<number[]>(layers.map((_, i) => layerTargetY(i, layers.length)));
-  const glow = useRef<number[]>(layers.map(() => 0));
+  const outer = useRef<THREE.Group>(null); // scale on scroll + pointer tilt
+  const spinGroup = useRef<THREE.Group>(null); // the turning globe
+  const core = useRef<THREE.Mesh>(null);
+  const dotRefs = useRef<(THREE.Mesh | null)[]>([]);
+  const dustRef = useRef<THREE.Points>(null);
+  const spin = useRef(0);
+  const speed = useRef(1);
+  const pop = useRef<number[]>(skills.map(() => 0)); // 0..1 highlight amount per skill
   const tmp = useRef(new THREE.Vector3());
   const first = useRef(true);
 
-  const geo = useMemo(() => {
-    const slab = makeSlab();
-    return {
-      slab,
-      edges: new THREE.EdgesGeometry(slab, 20),
-      grid: makeGrid(),
-      chip: new THREE.BoxGeometry(0.6, 0.1, 0.6),
-    };
-  }, []);
-  const chipEdges = useMemo(() => new THREE.EdgesGeometry(geo.chip), [geo]);
-  const mats = useMemo(
-    () =>
-      layers.map(() => ({
-        fill: new THREE.MeshBasicMaterial({ transparent: true, depthWrite: false }),
-        edge: new THREE.LineBasicMaterial({ transparent: true }),
-        grid: new THREE.LineBasicMaterial({ transparent: true, opacity: 0.1 }),
-        chip: new THREE.MeshBasicMaterial({ transparent: true }),
-        chipEdge: new THREE.LineBasicMaterial({ transparent: true }),
-      })),
-    [layers],
+  const pts = useMemo(
+    () => fibonacciSphere(n).map((p) => new THREE.Vector3(p.x, p.y, p.z).multiplyScalar(GLOBE_RADIUS)),
+    [n],
   );
-  const connectors = useMemo(() => {
-    const g = new THREE.BufferGeometry();
-    g.setAttribute(
-      "position",
-      new THREE.BufferAttribute(new Float32Array(Math.max(0, n - 1) * 2 * 2 * 3), 3),
+  const wire = useMemo(
+    () => new THREE.WireframeGeometry(new THREE.IcosahedronGeometry(GLOBE_RADIUS * 0.86, 2)),
+    [],
+  );
+  const wireMat = useMemo(
+    () => new THREE.LineBasicMaterial({ transparent: true, opacity: 0.15, depthWrite: false }),
+    [],
+  );
+  const ringGeo = useMemo(() => {
+    const c = new THREE.EllipseCurve(0, 0, GLOBE_RADIUS * 1.28, GLOBE_RADIUS * 1.28, 0, Math.PI * 2);
+    return new THREE.BufferGeometry().setFromPoints(
+      c.getPoints(128).map((p) => new THREE.Vector3(p.x, p.y, 0)),
     );
+  }, []);
+  const ringMatA = useMemo(() => new THREE.LineBasicMaterial({ transparent: true, opacity: 0.4 }), []);
+  const ringMatB = useMemo(() => new THREE.LineBasicMaterial({ transparent: true, opacity: 0.22 }), []);
+  const ringA = useMemo(() => new THREE.Line(ringGeo, ringMatA), [ringGeo, ringMatA]);
+  const ringB = useMemo(() => new THREE.Line(ringGeo, ringMatB), [ringGeo, ringMatB]);
+  const dotMats = useMemo(
+    () => [0, 1, 2, 3].map(() => new THREE.MeshBasicMaterial({ transparent: true })),
+    [],
+  );
+  const dotGeo = useMemo(() => new THREE.SphereGeometry(0.075, 12, 12), []);
+  const links = useMemo(() => {
+    const g = new THREE.BufferGeometry();
+    g.setAttribute("position", new THREE.BufferAttribute(new Float32Array(Math.max(1, n) * 6), 3));
+    g.setDrawRange(0, 0);
     return g;
   }, [n]);
-  const pulses = useMemo(() => {
-    const g = new THREE.BufferGeometry();
-    g.setAttribute(
-      "position",
-      new THREE.BufferAttribute(new Float32Array(Math.max(1, (n - 1) * 2) * 3), 3),
-    );
-    return g;
-  }, [n]);
+  const linkMat = useMemo(() => new THREE.LineBasicMaterial({ transparent: true, opacity: 0.7 }), []);
+  const shellU = useMemo(
+    () => ({ uColor: { value: new THREE.Color() }, uPower: { value: 2.4 }, uOpacity: { value: 0.9 }, uTime: { value: 0 } }),
+    [],
+  );
+  const coreU = useMemo(
+    () => ({ uColor: { value: new THREE.Color() }, uPower: { value: 1.4 }, uOpacity: { value: 1 }, uTime: { value: 0 } }),
+    [],
+  );
   const dust = useMemo(() => {
     const arr = new Float32Array(cfg.dust * 3);
-    let seed = 4242;
+    let seed = 777;
     const rnd = () => (seed = (seed * 1664525 + 1013904223) >>> 0) / 4294967296;
     for (let i = 0; i < cfg.dust; i++) {
-      arr[i * 3] = (rnd() - 0.5) * 11;
-      arr[i * 3 + 1] = (rnd() - 0.5) * 8;
-      arr[i * 3 + 2] = (rnd() - 0.5) * 8;
+      const r = 4 + rnd() * 3.5;
+      const th = rnd() * Math.PI * 2;
+      const ph = Math.acos(2 * rnd() - 1);
+      arr[i * 3] = r * Math.sin(ph) * Math.cos(th);
+      arr[i * 3 + 1] = r * Math.cos(ph) * 0.8;
+      arr[i * 3 + 2] = r * Math.sin(ph) * Math.sin(th);
     }
     return arr;
   }, [cfg.dust]);
-  const dustRef = useRef<THREE.Points>(null);
-  const glowUniforms = useMemo(
-    () => ({ uColor: { value: new THREE.Color() }, uOpacity: { value: 0.2 } }),
-    [],
-  );
 
   // theme changes: re-read the tokens
   useEffect(() => {
@@ -193,182 +168,145 @@ function Stack({
   }, []);
 
   useEffect(() => {
-    camera.position.set(0, 4, 14.5);
+    camera.position.set(0, 0.6, 11.5);
     camera.lookAt(0, 0, 0);
   }, [camera]);
 
   useEffect(
     () => () => {
-      geo.slab.dispose();
-      geo.edges.dispose();
-      geo.grid.dispose();
-      geo.chip.dispose();
-      chipEdges.dispose();
-      connectors.dispose();
-      pulses.dispose();
-      for (const m of mats) Object.values(m).forEach((x) => x.dispose());
+      wire.dispose();
+      wireMat.dispose();
+      ringGeo.dispose();
+      ringMatA.dispose();
+      ringMatB.dispose();
+      dotMats.forEach((m) => m.dispose());
+      dotGeo.dispose();
+      links.dispose();
+      linkMat.dispose();
     },
-    [geo, chipEdges, connectors, pulses, mats],
+    [wire, wireMat, ringGeo, ringMatA, ringMatB, dotMats, dotGeo, links, linkMat],
   );
 
   useFrame((state, dt) => {
     const t = state.clock.elapsedTime;
-    const k = 1 - Math.exp(-dt * 3);
-    const pose = stackPose(shared.pointer.x, shared.pointer.y, shared.scroll, t);
-    const g = stack.current;
-    if (g) {
-      g.rotation.y += (pose.rotY - g.rotation.y) * k;
-      g.rotation.x += (pose.rotX - g.rotation.x) * k;
-    }
-    camera.position.z += (pose.camZ - camera.position.z) * k;
-    camera.lookAt(0, 0, 0);
-
+    const k = 1 - Math.exp(-dt * 4);
     const h = hoverRef.current;
-    layers.forEach((l, i) => {
-      cur.current[i] += (layerTargetY(i, n, shared.scroll, h) - cur.current[i]) * k;
-      glow.current[i] += ((h === i ? 1 : 0) - glow.current[i]) * k;
-      const y = cur.current[i] + Math.sin(t * 0.6 + i * 1.3) * 0.03;
-      const lg = layerRefs.current[i];
-      if (lg) lg.position.y = y;
-      const m = mats[i];
-      const gl = glow.current[i];
-      m.edge.color.copy(palette.accent2).lerp(palette.accent, gl);
-      m.edge.opacity = 0.55 + 0.45 * gl;
-      m.fill.color.copy(palette.accent2);
-      m.fill.opacity = 0.1 + 0.1 * gl;
-      m.grid.color.copy(palette.accent2);
-      m.chip.color.copy(palette.accent).lerp(palette.fg, 0.1);
-      m.chip.opacity = 0.28 + 0.3 * gl;
-      m.chipEdge.color.copy(palette.accent);
-      m.chipEdge.opacity = 0.7 + 0.3 * gl;
-      l.skills.forEach((_, s) => {
-        const c = chipRefs.current[i]?.[s];
-        if (c) c.position.y = SLAB.h / 2 + 0.05 + 0.05 + Math.sin(t * 0.9 + i + s) * 0.02 + gl * 0.1;
-      });
-    });
 
-    // glass pillars between layers + pulses of light travelling along them
-    const cp = connectors.attributes.position as THREE.BufferAttribute;
-    const pp = pulses.attributes.position as THREE.BufferAttribute;
-    const cx = SLAB.w / 2 - 0.5;
-    const cz = -(SLAB.d / 2 - 0.5);
-    for (let i = 0; i < n - 1; i++) {
-      const yA = cur.current[i];
-      const yB = cur.current[i + 1];
-      [-cx, cx].forEach((x, side) => {
-        const e = i * 2 + side;
-        cp.setXYZ(e * 2, x, yA, cz);
-        cp.setXYZ(e * 2 + 1, x, yB, cz);
-        const ph = (t * 0.22 + i * 0.37 + side * 0.5) % 1;
-        pp.setXYZ(e, x, yA + (yB - yA) * ph, cz);
-      });
+    // constant 360° turn (slower while a skill is highlighted); a flick adds momentum that fades out
+    speed.current += ((h === null ? 1 : 0.2) - speed.current) * k;
+    shared.drag += shared.dragVel * Math.min(dt, 0.05);
+    shared.dragVel *= Math.exp(-dt * 2.5);
+    spin.current += Math.min(dt, 0.05) * SPIN_SPEED * speed.current + shared.drag;
+    shared.drag = 0;
+    if (spinGroup.current) spinGroup.current.rotation.y = spin.current;
+
+    if (outer.current) {
+      const s = 1 - easeOutCubic(shared.scroll) * 0.3;
+      outer.current.scale.setScalar(s);
+      outer.current.rotation.x += (-shared.pointer.y * 0.12 - outer.current.rotation.x) * k;
+      outer.current.rotation.y += (shared.pointer.x * 0.25 - outer.current.rotation.y) * k;
     }
-    cp.needsUpdate = true;
-    pp.needsUpdate = true;
-    if (dustRef.current) dustRef.current.rotation.y = t * 0.015;
+    ringA.rotation.z = t * 0.12;
+    ringB.rotation.z = -t * 0.08;
+    if (core.current) core.current.scale.setScalar(1 + Math.sin(t * 1.4) * 0.06);
+    if (dustRef.current) dustRef.current.rotation.y = t * 0.02;
+
+    shellU.uTime.value = t;
+    coreU.uTime.value = t;
+    shellU.uColor.value.copy(palette.accent2);
+    coreU.uColor.value.copy(palette.accent);
+    wireMat.color.copy(palette.accent2);
+    ringMatA.color.copy(palette.accent);
+    ringMatB.color.copy(palette.accent2);
+    linkMat.color.copy(h === null ? palette.accent : (palette.groups[skills[h].group % 4] ?? palette.accent));
+    dotMats.forEach((m, i) => m.color.copy(palette.groups[i]));
 
     // labels: plain DOM (not drei <Html>, which unmounts a root during render under React 19)
-    defs.forEach((d, idx) => {
-      const el = shared.labelEls[idx];
-      if (!el || !g) return;
-      const y = cur.current[d.layer] ?? 0;
-      if (d.kind === "title")
-        tmp.current.set(-SLAB.w / 2 - 0.05, y - SLAB.h / 2, SLAB.d / 2);
-      else {
-        const p = slotOf(d.slot, layers[d.layer].skills.length);
-        tmp.current.set(p.x, y + 0.5, p.z);
+    const g = spinGroup.current;
+    const lp = links.attributes.position as THREE.BufferAttribute;
+    let segs = 0;
+    skills.forEach((sk, i) => {
+      pop.current[i] += ((h === i ? 1 : 0) - pop.current[i]) * k;
+      const dot = dotRefs.current[i];
+      if (dot) dot.scale.setScalar(1 + pop.current[i] * 1.2);
+      if (h !== null && i !== h && sk.group === skills[h].group) {
+        lp.setXYZ(segs * 2, pts[h].x, pts[h].y, pts[h].z);
+        lp.setXYZ(segs * 2 + 1, pts[i].x, pts[i].y, pts[i].z);
+        segs++;
       }
+      const el = shared.labelEls[i];
+      if (!el || !g) return;
+      tmp.current.copy(pts[i]);
       g.localToWorld(tmp.current);
+      const depth = Math.min(1, Math.max(0, (tmp.current.z / GLOBE_RADIUS + 1) / 2));
       tmp.current.project(camera);
       const x = (tmp.current.x * 0.5 + 0.5) * state.size.width;
-      const yy = (-tmp.current.y * 0.5 + 0.5) * state.size.height;
-      el.style.transform = `translate3d(${x.toFixed(1)}px, ${yy.toFixed(1)}px, 0) translate(${d.kind === "title" ? "-100%" : "-50%"}, -50%)`;
+      const y = (-tmp.current.y * 0.5 + 0.5) * state.size.height;
+      const sc = 0.78 + 0.32 * depth + pop.current[i] * 0.18;
+      el.style.setProperty("--depth", (0.22 + 0.78 * depth).toFixed(2));
+      el.style.zIndex = String(Math.round(depth * 100) + (h === i ? 200 : 0));
+      el.style.pointerEvents = depth > 0.45 && cfg.hover ? "auto" : "none";
+      el.style.transform = `translate3d(${x.toFixed(1)}px, ${y.toFixed(1)}px, 0) translate(-50%, -135%) scale(${sc.toFixed(3)})`;
       el.style.visibility = tmp.current.z < 1 ? "visible" : "hidden";
     });
+    lp.needsUpdate = true;
+    links.setDrawRange(0, segs * 2);
 
-    glowUniforms.uColor.value.copy(palette.accent);
     if (first.current) {
       first.current = false;
       onVisible();
     }
   });
 
-  const bottomY = layerTargetY(n - 1, n) - 1.6;
   return (
     <>
-      <mesh position={[0, bottomY, 0]} rotation={[-Math.PI / 2, 0, 0]}>
-        <planeGeometry args={[11, 11]} />
-        <shaderMaterial
-          uniforms={glowUniforms}
-          vertexShader={GLOW_VERT}
-          fragmentShader={GLOW_FRAG}
-          transparent
-          depthWrite={false}
-        />
-      </mesh>
-      <group ref={stack} rotation={[0, BASE_YAW, 0]}>
-        {layers.map((l, i) => (
-          <group
-            key={`${i}-${l.title}`}
-            ref={(r) => {
-              layerRefs.current[i] = r;
-            }}
-            position={[0, layerTargetY(i, n), 0]}
-          >
-            <mesh
-              geometry={geo.slab}
-              material={mats[i].fill}
-              {...(cfg.hover
-                ? {
-                    onPointerOver: (e: { stopPropagation: () => void }) => {
-                      e.stopPropagation();
-                      setHovered(i);
-                    },
-                    onPointerOut: () => setHovered((x) => (x === i ? null : x)),
-                  }
-                : {})}
+      <group ref={outer}>
+        <group rotation={[0, 0, AXIS_TILT]}>
+          {/* glowing core + fresnel shell */}
+          <mesh ref={core}>
+            <icosahedronGeometry args={[0.55, 2]} />
+            <shaderMaterial
+              uniforms={coreU}
+              vertexShader={FRESNEL_VERT}
+              fragmentShader={FRESNEL_FRAG}
+              transparent
+              depthWrite={false}
+              blending={THREE.AdditiveBlending}
             />
-            <lineSegments geometry={geo.edges} material={mats[i].edge} />
-            <lineSegments
-              geometry={geo.grid}
-              material={mats[i].grid}
-              position={[0, SLAB.h / 2 + 0.002, 0]}
+          </mesh>
+          <mesh>
+            <sphereGeometry args={[GLOBE_RADIUS * 0.86, 48, 32]} />
+            <shaderMaterial
+              uniforms={shellU}
+              vertexShader={FRESNEL_VERT}
+              fragmentShader={FRESNEL_FRAG}
+              transparent
+              depthWrite={false}
+              blending={THREE.AdditiveBlending}
             />
-            {l.skills.map((s, k) => {
-              const p = slotOf(k, l.skills.length);
-              return (
-                <mesh
-                  key={s}
-                  ref={(r) => {
-                    (chipRefs.current[i] ??= [])[k] = r;
-                  }}
-                  geometry={geo.chip}
-                  material={mats[i].chip}
-                  position={[p.x, SLAB.h / 2 + 0.1, p.z]}
-                >
-                  <lineSegments geometry={chipEdges} material={mats[i].chipEdge} />
-                </mesh>
-              );
-            })}
-          </group>
-        ))}
-        {n > 1 && (
-          <>
-            <lineSegments geometry={connectors}>
-              <lineBasicMaterial color={palette.accent2} transparent opacity={0.3} />
-            </lineSegments>
-            <points geometry={pulses}>
-              <pointsMaterial
-                color={palette.accent}
-                size={0.14}
-                transparent
-                opacity={0.95}
-                sizeAttenuation
-                depthWrite={false}
+          </mesh>
+          <group ref={spinGroup}>
+            <lineSegments geometry={wire} material={wireMat} />
+            {skills.map((sk, i) => (
+              <mesh
+                key={sk.name}
+                ref={(r) => {
+                  dotRefs.current[i] = r;
+                }}
+                geometry={dotGeo}
+                material={dotMats[sk.group % 4]}
+                position={pts[i]}
               />
-            </points>
-          </>
-        )}
+            ))}
+            <lineSegments geometry={links} material={linkMat} />
+          </group>
+          <group rotation={[1.15, 0, 0]}>
+            <primitive object={ringA} />
+          </group>
+          <group rotation={[-0.6, 0.5, 0]} scale={1.12}>
+            <primitive object={ringB} />
+          </group>
+        </group>
       </group>
       {cfg.dust > 0 && (
         <points ref={dustRef}>
@@ -391,32 +329,25 @@ function Stack({
 
 export default function DeveloperUniverse({
   quality,
-  layers: allLayers,
+  skills,
   onReady,
   onFail,
 }: {
   quality: Exclude<Quality, "static">;
-  layers: StackLayerInput[];
+  skills: GlobeSkill[];
   onReady: () => void;
   onFail: () => void;
 }) {
-  const perLayer = QUALITY[quality].perLayer;
-  const layers = useMemo(
-    () => allLayers.map((l) => ({ ...l, skills: l.skills.slice(0, perLayer) })),
-    [allLayers, perLayer],
-  );
   const wrap = useRef<HTMLDivElement>(null);
-  const shared = useRef<Shared>({ pointer: { x: 0, y: 0 }, scroll: 0, labelEls: [] });
+  const shared = useRef<Shared>({
+    pointer: { x: 0, y: 0 },
+    drag: 0,
+    dragVel: 0,
+    scroll: 0,
+    labelEls: [],
+  });
   const [hovered, setHovered] = useState<number | null>(null);
-  const onHover = useCallback((h: number | null) => setHovered(h), []);
-  const defs = useMemo<LabelDef[]>(
-    () =>
-      layers.flatMap((l, i) => [
-        { kind: "title" as const, layer: i, slot: 0, text: l.title },
-        ...l.skills.map((s, k) => ({ kind: "skill" as const, layer: i, slot: k, text: s })),
-      ]),
-    [layers],
-  );
+  const shown = useMemo(() => skills.slice(0, QUALITY[quality].maxSkills), [skills, quality]);
   const [active, setActive] = useState(true);
   const [dpr, setDpr] = useState(QUALITY[quality].dprMax);
 
@@ -440,6 +371,26 @@ export default function DeveloperUniverse({
     });
     io.observe(el);
     if (quality === "full") window.addEventListener("pointermove", onMove, { passive: true });
+    // drag to spin it (finger or mouse); vertical page scrolling still works (touch-action: pan-y)
+    let down: { id: number; x: number; t: number } | null = null;
+    const pd = (e: PointerEvent) => {
+      down = { id: e.pointerId, x: e.clientX, t: performance.now() };
+    };
+    const pm = (e: PointerEvent) => {
+      if (!down || e.pointerId !== down.id) return;
+      const dx = e.clientX - down.x;
+      const now = performance.now();
+      s.drag += dx * 0.012;
+      s.dragVel = (dx * 0.012) / Math.max(0.016, (now - down.t) / 1000);
+      down = { id: down.id, x: e.clientX, t: now };
+    };
+    const pu = () => {
+      down = null;
+    };
+    el.addEventListener("pointerdown", pd);
+    el.addEventListener("pointermove", pm);
+    el.addEventListener("pointerup", pu);
+    el.addEventListener("pointercancel", pu);
     window.addEventListener("scroll", onScroll, { passive: true });
     document.addEventListener("visibilitychange", sync);
     onScroll();
@@ -452,6 +403,10 @@ export default function DeveloperUniverse({
     return () => {
       io.disconnect();
       window.removeEventListener("pointermove", onMove);
+      el.removeEventListener("pointerdown", pd);
+      el.removeEventListener("pointermove", pm);
+      el.removeEventListener("pointerup", pu);
+      el.removeEventListener("pointercancel", pu);
       window.removeEventListener("scroll", onScroll);
       document.removeEventListener("visibilitychange", sync);
       canvas?.removeEventListener("webglcontextlost", lost);
@@ -459,11 +414,16 @@ export default function DeveloperUniverse({
   }, [quality, onFail]);
 
   return (
-    <div ref={wrap} className="absolute inset-0" aria-hidden="true">
+    <div
+      ref={wrap}
+      className="absolute inset-0"
+      style={{ touchAction: "pan-y" }}
+      aria-hidden="true"
+    >
       <Canvas
         dpr={dpr}
         frameloop={active ? "always" : "never"}
-        camera={{ position: [0, 4, 14.5], fov: 30 }}
+        camera={{ position: [0, 0.6, 11.5], fov: 35 }}
         gl={{
           antialias: quality === "full",
           alpha: true,
@@ -471,45 +431,64 @@ export default function DeveloperUniverse({
         }}
         onCreated={({ gl }) => gl.setClearColor(0x000000, 0)}
       >
+        {/* a slow phone only gets a lower resolution: it keeps the 3D instead of dropping to the still picture */}
         <PerformanceMonitor
+          bounds={() => [12, 120]}
           onDecline={() => setDpr((d) => Math.max(1, d - 0.5))}
-          onFallback={onFail}
         />
-        <Stack
+        <Globe
           quality={quality}
-          layers={layers}
-          defs={defs}
+          skills={shown}
           shared={shared.current}
+          hovered={hovered}
           onVisible={onReady}
-          onHover={onHover}
         />
       </Canvas>
       <div className="pointer-events-none absolute inset-0 overflow-hidden">
-        {defs.map((d, i) => {
-          const lit = hovered === d.layer;
-          const title = d.kind === "title";
+        {shown.map((sk, i) => {
+          const lit = hovered === i;
+          const same = hovered !== null && shown[hovered].group === sk.group;
           return (
             <span
-              key={`${d.layer}-${d.kind}-${d.text}`}
+              key={sk.name}
               data-universe-label
               ref={(el) => {
                 shared.current.labelEls[i] = el;
+              }}
+              onPointerEnter={(e) => {
+                if (e.pointerType === "mouse") setHovered(i);
+              }}
+              onPointerLeave={(e) => {
+                if (e.pointerType === "mouse") setHovered((h) => (h === i ? null : h));
+              }}
+              onClick={(e) => {
+                if ((e.nativeEvent as PointerEvent).pointerType === "mouse") return;
+                setHovered((h) => (h === i ? null : i));
               }}
               style={{
                 position: "absolute",
                 left: 0,
                 top: 0,
                 visibility: "hidden",
+                cursor: "default",
                 fontFamily: "var(--font-mono, monospace)",
-                fontSize: title ? 11 : 11.5,
+                fontSize: 11.5,
+                lineHeight: 1,
                 whiteSpace: "nowrap",
-                paddingRight: title ? 8 : 0,
-                color: title || lit ? "var(--accent)" : "var(--fg)",
-                opacity: title ? (lit ? 1 : 0.8) : lit ? 1 : 0.85,
-                transition: "opacity .25s, color .25s",
+                padding: "4px 9px",
+                borderRadius: 999,
+                color: groupCss(sk.group),
+                border: `1px solid color-mix(in srgb, ${groupCss(sk.group)} ${lit ? 90 : 35}%, transparent)`,
+                background: lit
+                  ? `color-mix(in srgb, ${groupCss(sk.group)} 18%, var(--bg))`
+                  : "color-mix(in srgb, var(--bg) 62%, transparent)",
+                backdropFilter: "blur(3px)",
+                boxShadow: lit ? `0 0 18px color-mix(in srgb, ${groupCss(sk.group)} 55%, transparent)` : "none",
+                opacity: lit ? 1 : hovered !== null && !same ? "calc(0.35 * var(--depth, 1))" : "var(--depth, 1)",
+                transition: "opacity .25s, border-color .25s, background .25s, box-shadow .25s",
               }}
             >
-              {d.text}
+              {sk.name}
             </span>
           );
         })}

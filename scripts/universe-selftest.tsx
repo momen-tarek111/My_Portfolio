@@ -10,13 +10,14 @@ import {
   type QualityEnv,
 } from "../src/lib/universe";
 import {
-  isoProject,
-  layerTargetY,
-  pickLayers,
-  slotOf,
-  stackPose,
-} from "../src/lib/stack-layers";
+  SPIN_SPEED,
+  depthOf,
+  fibonacciSphere,
+  pickGlobeSkills,
+  rotatePoint,
+} from "../src/lib/skill-globe";
 
+const read = (p: string) => readFileSync(new URL(`../${p}`, import.meta.url), "utf8");
 let passed = 0;
 const t = (name: string, fn: () => void) => {
   fn();
@@ -50,53 +51,48 @@ t("quality: unknown hardware hints are not held against the visitor", () =>
 );
 t("lite is lighter than full", () => {
   assert.ok(QUALITY.lite.dust < QUALITY.full.dust);
-  assert.ok(QUALITY.lite.perLayer < QUALITY.full.perLayer);
-  assert.equal(QUALITY.lite.hover, false);
+  assert.ok(QUALITY.lite.maxSkills < QUALITY.full.maxSkills);
+  assert.equal(QUALITY.lite.hover, true, "phones get tap-to-highlight");
 });
 
-t("layers: real skills only, admin order, Other last, capped at 4 layers and per layer", () => {
-  const out = pickLayers(
-    [
-      { category: "Other", skills: ["OOP"] },
-      { category: "Languages", skills: ["Go", "TypeScript", "C#", "Rust", "Zig"] },
-      { category: "Empty", skills: [] },
-      { category: "Databases", skills: ["MongoDB", "MongoDB"] },
-      { category: "Tools", skills: ["Git"] },
-      { category: "Frameworks", skills: ["React"] },
-    ],
-    3,
-  );
-  assert.deepEqual(out.map((l) => l.title), ["Languages", "Databases", "Tools", "Frameworks"]);
-  assert.deepEqual(out[0].skills, ["TypeScript", "Go", "C#"], "preferred first, capped");
-  assert.deepEqual(out[1].skills, ["MongoDB"], "deduplicated");
-  assert.ok(!out.some((l) => l.skills.includes("Angular")), "never invents skills");
-  assert.deepEqual(pickLayers([], 4), []);
+const groups = [
+  { category: "Languages", skills: ["Go", "TypeScript", "C#", "Rust"] },
+  { category: "Empty", skills: [] },
+  { category: "Databases", skills: ["MongoDB", "mongodb", "SQL Server"] },
+  { category: "Tools", skills: ["Git", " ", "Docker"] },
+];
+t("globe skills: real only, categories mixed evenly, preferred first, deduplicated, capped", () => {
+  const all = pickGlobeSkills(groups, 50);
+  assert.equal(all.length, 8, "4 languages + 2 databases (MongoDB once) + 2 tools");
+  assert.deepEqual(new Set(all.map((s) => s.name.toLowerCase())).size, all.length);
+  assert.ok(!all.some((s) => s.name.trim() === "" || s.category === "Empty"));
+  const firstThree = pickGlobeSkills(groups, 3);
+  assert.deepEqual(firstThree.map((s) => s.group).sort(), [0, 1, 2], "one from each non-empty category first");
+  assert.equal(pickGlobeSkills(groups, 5).length, 5);
+  assert.equal(all.find((s) => s.name === "TypeScript") && all[0].name, "TypeScript", "preferred first");
+  assert.deepEqual(pickGlobeSkills([], 5), []);
+  assert.deepEqual(pickGlobeSkills(groups, 0), []);
 });
-t("slots: inside the slab and distinct", () => {
-  for (const count of [1, 2, 3, 4]) {
-    const pts = Array.from({ length: count }, (_, i) => slotOf(i, count));
-    assert.equal(new Set(pts.map((p) => `${p.x},${p.z}`)).size, count);
-    for (const p of pts) assert.ok(Math.abs(p.x) < 2.3 && Math.abs(p.z) < 1.6);
+t("fibonacci sphere: unit vectors, evenly spread, distinct", () => {
+  for (const n of [1, 5, 26]) {
+    const pts = fibonacciSphere(n);
+    assert.equal(pts.length, n);
+    for (const p of pts) assert.ok(Math.abs(Math.hypot(p.x, p.y, p.z) - 1) < 1e-9);
+    assert.equal(new Set(pts.map((p) => `${p.x.toFixed(4)},${p.y.toFixed(4)},${p.z.toFixed(4)}`)).size, n);
   }
+  const ys = fibonacciSphere(26).map((p) => p.y);
+  assert.ok(Math.min(...ys) < -0.9 && Math.max(...ys) > 0.9, "covers the whole sphere");
 });
-t("layers: first on top, evenly spaced, open a gap around the hovered one, drift apart on scroll", () => {
-  assert.ok(layerTargetY(0, 4) > layerTargetY(1, 4));
-  assert.ok(layerTargetY(0, 4) - layerTargetY(1, 4) > 1);
-  assert.equal(layerTargetY(0, 3) + layerTargetY(2, 3), 0, "centred");
-  assert.ok(layerTargetY(0, 4, 0, 2) > layerTargetY(0, 4, 0, null), "layers above rise");
-  assert.ok(layerTargetY(3, 4, 0, 2) < layerTargetY(3, 4, 0, null), "layers below sink");
-  assert.ok(layerTargetY(0, 4, 1) > layerTargetY(0, 4, 0));
+t("rotation keeps length; a full turn returns to the start", () => {
+  const p = { x: 0.3, y: 0.5, z: Math.sqrt(1 - 0.09 - 0.25) };
+  const a = rotatePoint(p, 0.4);
+  assert.ok(Math.abs(Math.hypot(a.x, a.y, a.z) - 1) < 1e-9);
+  const b = rotatePoint(p, 0.4 + Math.PI * 2);
+  assert.ok(Math.abs(a.x - b.x) < 1e-9 && Math.abs(a.z - b.z) < 1e-9);
+  assert.ok(depthOf(1) === 1 && depthOf(-1) === 0 && depthOf(0) === 0.5);
 });
-t("pose: gentle, bounded motion; scroll pulls the camera back", () => {
-  const p = stackPose(5, -5, 0, 3);
-  assert.ok(Math.abs(p.rotY - 0.6) <= 0.3 + 0.1 + 1e-9 && Math.abs(p.rotX) <= 0.08 + 1e-9);
-  assert.ok(stackPose(0, 0, 1, 0).camZ > stackPose(0, 0, 0, 0).camZ);
-});
-t("iso projection is rounded and puts higher points higher on screen", () => {
-  const a = isoProject(0, 1, 0, 44);
-  const b = isoProject(0, 0, 0, 44);
-  assert.ok(a.y < b.y);
-  assert.ok(String(a.x).split(".")[1]?.length ?? 0 <= 2);
+t("spin: a full 360 degree turn takes about 22 seconds, always", () => {
+  assert.ok(Math.abs(SPIN_SPEED * 22 - Math.PI * 2) < 1e-9);
 });
 t("scroll progress is clamped and safe", () => {
   assert.equal(scrollProgress(-50, 800), 0);
@@ -106,14 +102,16 @@ t("scroll progress is clamped and safe", () => {
   assert.equal(scrollProgress(NaN, 800), 0);
 });
 
-t("static composition: SVG, decorative, shows real labels only", () => {
+t("static composition: SVG, decorative, shows only the real skills it was given", () => {
+  const names = ["React", "Next.js", "Docker", "Git", "Python", "MySQL", "Linux", "Figma", "Java", "Go"];
   const html = renderToStaticMarkup(
-    <StaticUniverse layers={[{ title: "Frameworks", skills: ["React", "Next.js"] }]} />,
+    <StaticUniverse skills={names.map((name, i) => ({ name, group: i % 3, category: "C" }))} />,
   );
   assert.match(html, /<svg/);
   assert.match(html, /aria-hidden="true"/);
-  assert.ok(html.includes(">React<") && html.includes(">Next.js<") && html.includes(">Frameworks<"));
-  assert.ok(!html.includes("Angular"));
+  const shown = [...html.matchAll(/<text[^>]*>([^<]+)<\/text>/g)].map((m) => m[1]);
+  assert.ok(shown.length >= 4, "the skills facing the viewer are listed");
+  assert.ok(shown.every((n) => names.includes(n)), "never invents labels");
   assert.ok(!/<animate|@keyframes/.test(html), "the still version has no animation");
 });
 
@@ -122,11 +120,7 @@ t(
   () => {
     const html = renderToStaticMarkup(
       <StaticUniverse
-        layers={[
-          { title: "L1", skills: ["A", "B", "C", "D"] },
-          { title: "L2", skills: ["E", "F", "G"] },
-          { title: "L3", skills: ["H"] },
-        ]}
+        skills={Array.from({ length: 20 }, (_, i) => ({ name: `S${i}`, group: i % 3, category: "C" }))}
       />,
     );
     const nums = [
@@ -140,7 +134,6 @@ t(
   },
 );
 
-const read = (p: string) => readFileSync(new URL(`../${p}`, import.meta.url), "utf8");
 t("wiring: lazy, client-only, with fallbacks; hero option exists", () => {
   const hv = read("src/components/three/hero-visual.tsx");
   assert.match(

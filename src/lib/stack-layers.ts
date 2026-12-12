@@ -78,12 +78,15 @@ export function layerTargetY(
   return y;
 }
 
-/** Slow idle sway plus a gentle follow of the pointer. All small; numbers only. */
-export function stackPose(pointerX: number, pointerY: number, scroll: number, t: number) {
+/** The stack turns a full 360° every 24 seconds, all the time. */
+export const SPIN_SPEED = (Math.PI * 2) / 24;
+
+/** Pointer follow on top of the constant spin (the spin itself is accumulated by the scene). Small; numbers only. */
+export function stackPose(pointerX: number, pointerY: number, scroll: number) {
   const px = Math.max(-1, Math.min(1, pointerX));
   const py = Math.max(-1, Math.min(1, pointerY));
   return {
-    rotY: BASE_YAW + px * 0.3 + Math.sin(t * 0.18) * 0.1,
+    rotY: px * 0.3,
     rotX: -py * 0.08,
     camZ: 14.5 + easeOutCubic(clamp01(scroll)) * 3,
   };

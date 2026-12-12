@@ -10,7 +10,7 @@ import {
 } from "react";
 import { cn } from "@/lib/utils/cn";
 import { chooseQuality, type Quality } from "@/lib/universe";
-import type { StackLayerInput } from "@/lib/stack-layers";
+import type { GlobeSkill } from "@/lib/skill-globe";
 import { StaticUniverse } from "./static-universe";
 
 const Universe = dynamic(() => import("./developer-universe"), { ssr: false });
@@ -42,17 +42,18 @@ function hasWebGL() {
   }
 }
 
-function detect(): Quality {
+/** `force`: the visitor asked for the animation, so reduced-motion, data-saver and low-power hints are ignored. */
+function detect(force = false): Quality {
   const nav = navigator as Navigator & {
     deviceMemory?: number;
     connection?: { saveData?: boolean };
   };
   return chooseQuality({
-    reducedMotion: window.matchMedia("(prefers-reduced-motion: reduce)").matches,
-    saveData: nav.connection?.saveData === true,
+    reducedMotion: !force && window.matchMedia("(prefers-reduced-motion: reduce)").matches,
+    saveData: !force && nav.connection?.saveData === true,
     webgl: hasWebGL(),
-    cores: nav.hardwareConcurrency,
-    memoryGb: nav.deviceMemory,
+    cores: force ? undefined : nav.hardwareConcurrency,
+    memoryGb: force ? undefined : nav.deviceMemory,
     coarsePointer: window.matchMedia("(pointer: coarse)").matches,
     width: window.innerWidth,
   });
@@ -64,10 +65,10 @@ function detect(): Quality {
  * Any failure leaves the SVG in place.
  */
 export function HeroVisual({
-  layers,
+  skills,
   className,
 }: {
-  layers: StackLayerInput[];
+  skills: GlobeSkill[];
   className?: string;
 }) {
   const mounted = useSyncExternalStore(
@@ -78,13 +79,19 @@ export function HeroVisual({
   const [quality, setQuality] = useState<Quality>("static");
   const [ready, setReady] = useState(false);
   const [failed, setFailed] = useState(false);
+  const [canForce, setCanForce] = useState(false);
 
   useEffect(() => {
     if (!mounted) return;
     const w = window as Window & {
       requestIdleCallback?: (cb: () => void, o?: { timeout: number }) => number;
     };
-    const go = () => setQuality(detect());
+    const go = () => {
+      const q = detect();
+      setQuality(q);
+      // still version only because of a setting or a weak device (WebGL itself works): offer a play button
+      setCanForce(q === "static" && detect(true) !== "static");
+    };
     if (w.requestIdleCallback) {
       const id = w.requestIdleCallback(go, { timeout: 2000 });
       return () =>
@@ -97,15 +104,14 @@ export function HeroVisual({
   }, [mounted]);
 
   const show3d = quality !== "static" && !failed;
-  if (layers.length === 0) return null;
+  if (skills.length === 0) return null;
   return (
     <div
       className={cn("relative mx-auto aspect-square w-full max-w-[34rem]", className)}
-      aria-hidden="true"
       data-universe={show3d ? (ready ? "3d" : "loading") : "static"}
     >
       <StaticUniverse
-        layers={layers}
+        skills={skills}
         className={cn(
           "absolute inset-0 h-full w-full transition-opacity duration-700",
           ready && show3d ? "opacity-0" : "opacity-100",
@@ -121,12 +127,24 @@ export function HeroVisual({
           <Boundary onError={() => setFailed(true)}>
             <Universe
               quality={quality}
-              layers={layers}
+              skills={skills}
               onReady={() => setReady(true)}
               onFail={() => setFailed(true)}
             />
           </Boundary>
         </div>
+      )}
+      {canForce && quality === "static" && (
+        <button
+          type="button"
+          onClick={() => {
+            setQuality(detect(true));
+            setCanForce(false);
+          }}
+          className="border-line bg-bg/80 text-muted hover:border-accent hover:text-accent absolute right-2 bottom-2 z-10 inline-flex min-h-11 items-center gap-2 rounded-full border px-4 text-xs backdrop-blur transition-colors"
+        >
+          <span aria-hidden="true">▶</span> Play 3D animation
+        </button>
       )}
     </div>
   );

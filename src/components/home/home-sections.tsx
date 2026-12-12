@@ -1,5 +1,5 @@
 import { HeroVisual } from "@/components/three/hero-visual";
-import { pickLayers } from "@/lib/stack-layers";
+import { pickGlobeSkills } from "@/lib/skill-globe";
 import Link from "next/link";
 import { Container } from "@/components/layout/container";
 import { Button } from "@/components/ui/button";
@@ -60,13 +60,13 @@ const Cta = ({
 
 async function Hero({ c }: { c: HomeContent["hero"] }) {
   const s = await getSiteSettings();
-  const stackLayers = c.showUniverse
-    ? pickLayers(
+  const globeSkills = c.showUniverse
+    ? pickGlobeSkills(
         (await getSkillGroups()).map((g) => ({
           category: g.category,
           skills: g.skills.map((k) => k.name),
         })),
-        4,
+        26,
       )
     : [];
   return (
@@ -86,7 +86,7 @@ async function Hero({ c }: { c: HomeContent["hero"] }) {
         <AvailabilityBadge availability={resolveAvailability(s)} className="mt-6" />
       </div>
       {c.showUniverse ? (
-        <HeroVisual layers={stackLayers} />
+        <HeroVisual skills={globeSkills} />
       ) : c.showTerminal && (
         <TerminalCard title="~/momen">
           <TerminalLine>whoami</TerminalLine>

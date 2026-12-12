@@ -1,6 +1,6 @@
 /**
- * Pure logic for the hero 3D scene (spec §10): quality tiers and scroll maths. The layer layout lives in
- * stack-layers.ts. Kept free of three.js and the DOM so it is testable offline.
+ * Pure logic for the hero 3D scene (spec §10): quality tiers and scroll maths. The skill layout lives in
+ * skill-globe.ts. Kept free of three.js and the DOM so it is testable offline.
  */
 export type Quality = "static" | "lite" | "full";
 
@@ -38,14 +38,14 @@ export function chooseQuality(e: QualityEnv): Quality {
 }
 
 export type QualityConfig = {
-  perLayer: number; // skills shown on each layer
-  dust: number; // tiny floating points around the stack
+  maxSkills: number; // skills shown on the globe
+  dust: number; // tiny floating points around the globe
   dprMax: number;
-  hover: boolean; // pointer hover: the hovered layer opens a gap
+  hover: boolean; // mouse hover / touch tap on a skill
 };
 export const QUALITY: Record<Exclude<Quality, "static">, QualityConfig> = {
-  lite: { perLayer: 3, dust: 0, dprMax: 1.5, hover: false },
-  full: { perLayer: 4, dust: 140, dprMax: 2, hover: true },
+  lite: { maxSkills: 16, dust: 0, dprMax: 1.5, hover: true },
+  full: { maxSkills: 26, dust: 140, dprMax: 2, hover: true },
 };
 
 export const clamp01 = (v: number) => Math.min(1, Math.max(0, v));
