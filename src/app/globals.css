@@ -1,0 +1,357 @@
+@import "tailwindcss";
+
+/* ------------------------------------------------------------------
+   Design tokens — Master Spec §7–8. Dark is the default theme.
+   Semantic tokens only; components never reference raw hex values.
+   ------------------------------------------------------------------ */
+:root,
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --bg: #0a0e14;
+  --bg-2: #111722;
+  --fg: #e6e6e6;
+  --muted: #8b95a7;
+  --accent: #00e5a0;
+  --accent-2: #7dd3fc;
+  --code: #161b22;
+  --border: #22283a;
+  --on-accent: #0a0e14;
+  --shadow-1: 0 1px 2px rgb(0 0 0 / 0.4);
+  --shadow-2: 0 8px 24px -8px rgb(0 0 0 / 0.55);
+  --shadow-3: 0 24px 64px -16px rgb(0 0 0 / 0.7);
+}
+
+:root[data-theme="light"] {
+  color-scheme: light;
+  --bg: #f7f8fa;
+  --bg-2: #ffffff;
+  --fg: #111722;
+  --muted: #5f6878;
+  --accent: #047857; /* AA on the light backgrounds: 5.3:1 as text, 5.5:1 under white button text */
+  --accent-2: #0369a1;
+  --code: #f0f2f5;
+  --border: #e2e4ea;
+  --on-accent: #ffffff;
+  --shadow-1: 0 1px 2px rgb(17 23 34 / 0.08);
+  --shadow-2: 0 8px 24px -8px rgb(17 23 34 / 0.14);
+  --shadow-3: 0 24px 64px -16px rgb(17 23 34 / 0.22);
+}
+
+/* Metric-matched fallbacks: while the web fonts load, text is laid out at (almost) the same size, so the swap doesn't move content (CLS). */
+@font-face {
+  font-family: "Inter Fallback";
+  src: local("Arial");
+  size-adjust: 107.4%;
+  ascent-override: 90.2%;
+  descent-override: 22.5%;
+  line-gap-override: 0%;
+}
+@font-face {
+  font-family: "JetBrains Mono Fallback";
+  src: local("Courier New");
+  size-adjust: 100%;
+  ascent-override: 102%;
+  descent-override: 30%;
+  line-gap-override: 0%;
+}
+
+@theme inline {
+  --color-bg: var(--bg);
+  --color-bg-2: var(--bg-2);
+  --color-fg: var(--fg);
+  --color-muted: var(--muted);
+  --color-accent: var(--accent);
+  --color-accent-2: var(--accent-2);
+  --color-code: var(--code);
+  --color-line: var(--border);
+  --color-on-accent: var(--on-accent);
+
+  --font-sans: "Inter Variable", "Inter Fallback", ui-sans-serif, system-ui, sans-serif;
+  --font-mono: "JetBrains Mono Variable", "JetBrains Mono Fallback", ui-monospace, "SFMono-Regular", monospace;
+
+  --shadow-1: var(--shadow-1);
+  --shadow-2: var(--shadow-2);
+  --shadow-3: var(--shadow-3);
+
+  /* Type scale (1.250 major third, fluid at the top end) */
+  --text-xs: 0.75rem;
+  --text-sm: 0.875rem;
+  --text-base: 1rem;
+  --text-lg: 1.25rem;
+  --text-xl: 1.5rem;
+  --text-2xl: clamp(1.75rem, 1.4rem + 1.4vw, 2.25rem);
+  --text-3xl: clamp(2.25rem, 1.6rem + 2.6vw, 3.5rem);
+  --text-4xl: clamp(2.75rem, 1.8rem + 4vw, 5rem);
+
+  /* Breakpoints: mobile-first */
+  --breakpoint-sm: 40rem;
+  --breakpoint-md: 48rem;
+  --breakpoint-lg: 64rem;
+  --breakpoint-xl: 80rem;
+  --breakpoint-2xl: 96rem;
+
+  --container-page: 72rem;
+  --container-prose: 42rem;
+}
+
+/* Spacing: Tailwind's 4px base unit (--spacing) — use multiples of 2 for the
+   8px rhythm (p-2, p-4, p-6, p-8…) and odd steps for 4px micro-adjustments. */
+
+@layer base {
+  /* Section links land below the fixed header. */
+  h2[id],
+  section[id] {
+    scroll-margin-top: 6.5rem;
+  }
+  html {
+    scroll-behavior: smooth;
+    -webkit-text-size-adjust: 100%;
+  }
+  body {
+    background: var(--bg);
+    color: var(--fg);
+    font-family: var(--font-sans);
+    line-height: 1.6;
+    text-rendering: optimizeLegibility;
+  }
+  ::selection {
+    background: var(--accent);
+    color: var(--on-accent);
+  }
+  :focus-visible {
+    outline: 2px solid var(--accent-2);
+    outline-offset: 3px;
+    border-radius: 2px;
+  }
+  @media (prefers-reduced-motion: reduce) {
+    html {
+      scroll-behavior: auto;
+    }
+    *,
+    *::before,
+    *::after {
+      animation-duration: 0.01ms !important;
+      animation-iteration-count: 1 !important;
+      transition-duration: 0.01ms !important;
+    }
+  }
+}
+
+/* ------------------------------------------------------------------
+   Phase 13 motion. Everything here is an enhancement: the page is complete without it,
+   and every animated rule sits behind prefers-reduced-motion: no-preference.
+   ------------------------------------------------------------------ */
+
+/* Elements waiting to be revealed are shown as they are when printed. */
+@media print {
+  [data-reveal] {
+    opacity: 1 !important;
+    transform: none !important;
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  /* Theme change: the new theme grows as a circle from the toggle (see lib/theme-transition.ts). */
+  ::view-transition-old(root),
+  ::view-transition-new(root) {
+    animation: none;
+    mix-blend-mode: normal;
+  }
+  ::view-transition-old(root) {
+    z-index: 1;
+  }
+  ::view-transition-new(root) {
+    z-index: 2;
+  }
+
+  /* Heading glitch: two colour slices, once after load and on hover/focus. */
+  .glitch {
+    position: relative;
+    display: inline-block;
+  }
+  .glitch::before,
+  .glitch::after {
+    content: attr(data-text);
+    content: attr(data-text) / "";
+    position: absolute;
+    inset: 0;
+    opacity: 0;
+    pointer-events: none;
+    white-space: nowrap;
+  }
+  .glitch::before {
+    color: var(--accent);
+    clip-path: inset(0 0 55% 0);
+  }
+  .glitch::after {
+    color: var(--accent-2);
+    clip-path: inset(48% 0 0 0);
+  }
+  .glitch::before,
+  .glitch::after {
+    animation: glitch-slice 520ms steps(1, end) 900ms 1 both;
+  }
+  .glitch:hover::before,
+  .glitch:hover::after,
+  .glitch:focus-within::before,
+  .glitch:focus-within::after {
+    animation: glitch-slice 520ms steps(1, end) 1 both;
+  }
+  .glitch::after {
+    animation-direction: reverse;
+  }
+}
+
+@keyframes glitch-slice {
+  0% {
+    opacity: 0;
+    transform: translate(0, 0);
+  }
+  12% {
+    opacity: 0.9;
+    transform: translate(-3px, 1px);
+  }
+  28% {
+    opacity: 0.9;
+    transform: translate(3px, -1px);
+  }
+  44% {
+    opacity: 0.8;
+    transform: translate(-2px, 0);
+  }
+  60% {
+    opacity: 0.8;
+    transform: translate(2px, 1px);
+  }
+  76% {
+    opacity: 0.6;
+    transform: translate(-1px, 0);
+  }
+  100% {
+    opacity: 0;
+    transform: translate(0, 0);
+  }
+}
+
+/* ------------------------------------------------------------------
+   Phase 15: first-visit boot sequence and route transitions.
+   The overlay only exists visually when the inline gate script sets data-boot="pending"
+   (home page, first visit, no reduced motion), so no-JS and repeat visits are never covered.
+   ------------------------------------------------------------------ */
+.boot-overlay {
+  display: none;
+}
+@media (prefers-reduced-motion: no-preference) {
+  html[data-boot="pending"] .boot-overlay {
+    position: fixed;
+    inset: 0;
+    z-index: 100;
+    display: grid;
+    place-items: center;
+    background: var(--bg);
+    clip-path: inset(0 0 0 0);
+    transition:
+      clip-path 0.55s cubic-bezier(0.7, 0, 0.2, 1),
+      opacity 0.55s ease;
+    /* If scripts never take over (hydration failure), the overlay removes itself. */
+    animation: boot-failsafe 0.3s ease 4s forwards;
+  }
+  html[data-boot="pending"] .boot-overlay.boot-leaving {
+    clip-path: inset(0 0 100% 0);
+    opacity: 0;
+    pointer-events: none;
+  }
+  .boot-terminal {
+    width: min(32rem, calc(100vw - 3rem));
+    color: var(--fg);
+    line-height: 1.8;
+  }
+  .boot-cmd,
+  .boot-out {
+    margin: 0;
+    visibility: hidden;
+  }
+  .boot-cmd[data-shown="true"],
+  .boot-out[data-shown="true"] {
+    visibility: visible;
+  }
+  .boot-cmd > span {
+    color: var(--accent);
+  }
+  .boot-out {
+    color: var(--accent-2);
+    padding-left: 1.2rem;
+  }
+  .boot-caret {
+    display: inline-block;
+    width: 0.6em;
+    height: 1.1em;
+    margin-top: 0.4rem;
+    background: var(--accent);
+    vertical-align: text-bottom;
+    animation: boot-blink 1s steps(1) infinite;
+  }
+  .boot-skip {
+    position: absolute;
+    right: 1.5rem;
+    bottom: 1.5rem;
+    border: 1px solid var(--border);
+    border-radius: 0.5rem;
+    padding: 0.4rem 0.8rem;
+    font-size: 0.8rem;
+    color: var(--muted);
+    background: transparent;
+    cursor: pointer;
+  }
+  .boot-skip:hover,
+  .boot-skip:focus-visible {
+    color: var(--fg);
+    border-color: var(--accent);
+  }
+  @keyframes boot-blink {
+    50% {
+      opacity: 0;
+    }
+  }
+  @keyframes boot-failsafe {
+    to {
+      opacity: 0;
+      visibility: hidden;
+      pointer-events: none;
+    }
+  }
+
+  /* Route change: a thin accent line sweeps across the top. */
+  .route-sweep {
+    position: fixed;
+    top: 0;
+    left: 0;
+    right: 0;
+    height: 2px;
+    z-index: 60;
+    pointer-events: none;
+    transform-origin: left;
+    background: linear-gradient(90deg, transparent, var(--accent), var(--accent-2));
+    animation: route-sweep 0.7s cubic-bezier(0.6, 0, 0.2, 1) forwards;
+  }
+  @keyframes route-sweep {
+    0% {
+      transform: scaleX(0);
+      opacity: 1;
+    }
+    70% {
+      transform: scaleX(1);
+      opacity: 1;
+    }
+    100% {
+      transform: scaleX(1);
+      opacity: 0;
+    }
+  }
+}
+@media print {
+  .boot-overlay,
+  .route-sweep {
+    display: none !important;
+  }
+}
