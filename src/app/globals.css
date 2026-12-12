@@ -1,5 +1,12 @@
 @import "tailwindcss";
 
+/*
+ * Tailwind only applies hover: styles on devices that have a real hover (a mouse). Phones and tablets never matched,
+ * so cards, skills and buttons showed no feedback there. On touch, <TapFeedback> marks the tapped element with
+ * data-tap and these styles apply to it too (including group-hover: on its parent group).
+ */
+@custom-variant hover (&:is(:hover, [data-tap]));
+
 /* ------------------------------------------------------------------
    Design tokens — Master Spec §7–8. Dark is the default theme.
    Semantic tokens only; components never reference raw hex values.

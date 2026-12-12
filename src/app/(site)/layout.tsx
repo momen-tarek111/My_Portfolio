@@ -3,6 +3,7 @@ import { SiteFooter } from "@/components/layout/site-footer";
 import { BootSequence } from "@/components/boot/boot-sequence";
 import { Tracker } from "@/components/analytics/tracker";
 import { CustomCursor } from "@/components/motion/custom-cursor";
+import { TapFeedback } from "@/components/motion/tap-feedback";
 import { MotionProvider } from "@/components/motion/motion-provider";
 import { PageTransition } from "@/components/motion/page-transition";
 import { ThemeProvider } from "@/components/ui/theme-provider";
@@ -26,6 +27,7 @@ export default async function SiteLayout({ children }: { children: React.ReactNo
             status={availability?.label}
           />
           <CustomCursor />
+          <TapFeedback />
           <Tracker />
           <SiteNav
             availability={
